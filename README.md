@@ -10,6 +10,8 @@
 An AXIS Camera Application Platform (ACAP) that collects metrics from Axis
 devices and sends them to InfluxDB v2.
 
+**[Visit the Homepage](https://mo3he.github.io/acap_influxdb_data_collector/)**
+
 > **Disclaimer:** Independent, community-developed ACAP package. Not an official
 > Axis product and not affiliated with, endorsed by, or supported by Axis
 > Communications AB or InfluxData, Inc. Use at your own risk.
