@@ -297,7 +297,7 @@
           <div class="feature-card"><div class="icon" aria-hidden="true">🌫️</div><h3>Sensor readings</h3><p>Collect available thermometry, air-quality and people-counter metrics.</p></div>
           <div class="feature-card"><div class="icon" aria-hidden="true">🗃️</div><h3>InfluxDB v2</h3><p>Write measurements for long-term queries and dashboards.</p></div>
           <div class="feature-card"><div class="icon" aria-hidden="true">🔒</div><h3>Outbound connections</h3><p>The collector sends data out; no inbound port is required.</p></div>
-          <div class="feature-card"><div class="icon" aria-hidden="true">🔑</div><h3>Protected credentials</h3><p>The API token and connection details are stored in the ACAP parameter store.</p></div>
+          <div class="feature-card"><div class="icon" aria-hidden="true">🔑</div><h3>Admin-only credentials</h3><p>The API token and connection details are stored in the app's settings file on the camera, readable and editable only by camera administrators.</p></div>
           <div class="feature-card"><div class="icon" aria-hidden="true">🧩</div><h3>Device-dependent data</h3><p>Sensors and counters appear only when supported by the device.</p></div>
         </div>
       </div>
@@ -349,7 +349,7 @@
         </div>
         <div class="faq">
           <details><summary>Does the collector open a port on the camera?</summary><p>No. It makes outbound connections to the configured InfluxDB endpoint.</p></details>
-          <details><summary>Where are the API token and credentials stored?</summary><p>They are stored in the ACAP parameter store. Protect camera administration and use a restricted InfluxDB token.</p></details>
+          <details><summary>Where are the API token and credentials stored?</summary><p>They are stored in plain text in the app's settings file on the camera (<code>localdata/settings.json</code>). Only camera administrators can read or change them. Protect camera administration and use an InfluxDB token restricted to the target bucket.</p></details>
           <details><summary>Are all measurements present on every camera?</summary><p>No. Available sensor and hardware metrics depend on the camera or recorder model.</p></details>
         </div>
       </div>
