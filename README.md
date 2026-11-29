@@ -72,8 +72,10 @@ the poll interval, and enable collection.
 
 The collector opens no inbound ports. It makes outbound connections only: to your
 InfluxDB v2 instance (the URL you configure) and VAPIX calls to the local device.
-The InfluxDB API token and other credentials are stored in the ACAP parameter
-store.
+The InfluxDB API token and other connection details are stored in plain text in
+the app's settings file on the camera (`localdata/settings.json`). Only camera
+administrators can read or change them, through the admin-only settings
+endpoint. Use an InfluxDB token restricted to the target bucket.
 
 ## How it works
 
