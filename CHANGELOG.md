@@ -5,6 +5,10 @@ links to its full release notes on GitHub.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+- Update the bundled cJSON to 1.7.19 (hardening fixes from upstream).
+
 ## [1.1.2-Signed] - 2026-07-21 - InfluxDB Data Collector 1.1.2 (Signed)
 
 - Packages are now signed with the Axis ACAP signing service and install
