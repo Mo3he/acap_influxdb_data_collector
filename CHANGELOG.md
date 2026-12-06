@@ -5,8 +5,9 @@ links to its full release notes on GitHub.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## 1.1.3 - 2026-12-06
 
+- Release 1.1.3.
 - `cpu_usage_pct` is now the CPU time in use since the last poll (0-100 %).
   It was the 15-minute load average times 100, which can pass 100 on a busy
   device; that value is now sent as `load_average_15m`.
