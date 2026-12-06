@@ -89,12 +89,17 @@ static double get_temperature(void) {
             return (double)millideg / 1000.0;
     }
 
+    /* Not asked again once it fails: a device without the API (the P7304
+     * encoder) would log a 404 on every poll. */
+    static int no_sensor = 0;
+    if (no_sensor) return -999.0;
     char* body = ACAP_VAPIX_Get("temperaturecontrol.cgi");
-    if (!body) return -999.0;
     double celsius = -999.0;
-    const char* found = strstr(body, "Sensor.S0.Celsius=");
+    const char* found = body ? strstr(body, "Sensor.S0.Celsius=") : NULL;
     if (found)
         sscanf(found + strlen("Sensor.S0.Celsius="), "%lf", &celsius);
+    else
+        no_sensor = 1;
     free(body);
     return celsius;
 }
