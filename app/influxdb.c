@@ -2,27 +2,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <syslog.h>
 #include <time.h>
 #include <math.h>
 #include <curl/curl.h>
 
-#define LOG(fmt, args...)      { syslog(LOG_INFO, fmt, ## args); printf(fmt, ## args); }
-#define LOG_WARN(fmt, args...) { syslog(LOG_WARNING, fmt, ## args); printf(fmt, ## args); }
-#define MAX_LINE_PROTOCOL 8192
-
-/* Line-protocol escape of ',', '=', ' ' and '\'; returns bytes written (excluding NUL). */
-static int lp_escape(char* dst, size_t dst_size, const char* src) {
-    int n = 0;
-    for (; *src && (size_t)n < dst_size - 1; src++) {
-        if (*src == ',' || *src == '=' || *src == ' ' || *src == '\\') {
-            if ((size_t)n + 2 >= dst_size) break;
-            dst[n++] = '\\';
-        }
-        dst[n++] = *src;
+/* Line-protocol escaping: measurement names escape ',' and ' '; tag keys,
+ * tag values and field keys also '='; string field values '"' and '\'. */
+static void lp_append(GString* out, const char* s, const char* specials) {
+    for (; s && *s; s++) {
+        if (strchr(specials, *s))
+            g_string_append_c(out, '\\');
+        g_string_append_c(out, *s);
     }
-    dst[n] = '\0';
-    return n;
 }
 
 InfluxDB_Point* InfluxDB_Point_Create(const char* measurement) {
@@ -38,7 +29,7 @@ InfluxDB_Point* InfluxDB_Point_Create(const char* measurement) {
 }
 
 void InfluxDB_Point_Add_Tag(InfluxDB_Point* point, const char* key, const char* value) {
-    if (!point || !point->tags) return;
+    if (!point || !point->tags || !value || !*value) return;
     cJSON_AddStringToObject(point->tags, key, value);
 }
 
@@ -62,140 +53,145 @@ void InfluxDB_Point_Add_Field_String(InfluxDB_Point* point, const char* key, con
     cJSON_AddStringToObject(point->fields, key, value);
 }
 
-static char* point_to_line_protocol(InfluxDB_Point* point) {
-    if (!point->fields || !point->fields->child) {
-        LOG_WARN("InfluxDB: point '%s' has no fields, skipping\n", point->measurement);
-        return NULL;
+int InfluxDB_Point_Append(GString* batch, const InfluxDB_Point* point) {
+    if (!batch || !point || !point->fields) return 0;
+
+    GString* line = g_string_new(NULL);
+    lp_append(line, point->measurement, ", ");
+    for (cJSON* tag = point->tags ? point->tags->child : NULL; tag; tag = tag->next) {
+        g_string_append_c(line, ',');
+        lp_append(line, tag->string, ",= ");
+        g_string_append_c(line, '=');
+        lp_append(line, tag->valuestring, ",= ");
     }
 
-    char* line = malloc(MAX_LINE_PROTOCOL);
-    if (!line) return NULL;
-
-    char escaped[512];
-    int offset = 0;
-
-    lp_escape(escaped, sizeof(escaped), point->measurement);
-    offset += sprintf(line + offset, "%s", escaped);
-
-    if (point->tags && point->tags->child) {
-        cJSON* tag = point->tags->child;
-        while (tag) {
-            char ek[256], ev[256];
-            lp_escape(ek, sizeof(ek), tag->string);
-            lp_escape(ev, sizeof(ev), tag->valuestring ? tag->valuestring : "");
-            offset += sprintf(line + offset, ",%s=%s", ek, ev);
-            tag = tag->next;
+    int fields = 0;
+    for (cJSON* field = point->fields->child; field; field = field->next) {
+        if (cJSON_IsNumber(field) && (isnan(field->valuedouble) || isinf(field->valuedouble)))
+            continue; /* InfluxDB rejects NaN and Inf */
+        if (!cJSON_IsNumber(field) && !cJSON_IsBool(field) && !cJSON_IsString(field))
+            continue;
+        g_string_append_c(line, fields++ ? ',' : ' ');
+        lp_append(line, field->string, ",= ");
+        g_string_append_c(line, '=');
+        if (cJSON_IsNumber(field)) {
+            /* Always a float, so a whole number never changes the field's type */
+            g_string_append_printf(line, "%.6f", field->valuedouble);
+        } else if (cJSON_IsBool(field)) {
+            g_string_append(line, cJSON_IsTrue(field) ? "true" : "false");
+        } else {
+            g_string_append_c(line, '"');
+            lp_append(line, field->valuestring, "\"\\");
+            g_string_append_c(line, '"');
         }
     }
 
-    offset += sprintf(line + offset, " ");
-
-    cJSON* field = point->fields->child;
-    int first = 1;
-    while (field) {
-        char fk[256];
-        lp_escape(fk, sizeof(fk), field->string);
-
-        if (field->type == cJSON_Number) {
-            double v = field->valuedouble;
-            /* Skip NaN / Inf — InfluxDB rejects them */
-            if (isnan(v) || isinf(v)) { field = field->next; continue; }
-            if (!first) offset += sprintf(line + offset, ",");
-            /* Always write as float (trailing decimal) to prevent type conflicts */
-            offset += sprintf(line + offset, "%s=%.6f", fk, v);
-            first = 0;
-        } else if (field->type == cJSON_True || field->type == cJSON_False) {
-            if (!first) offset += sprintf(line + offset, ",");
-            offset += sprintf(line + offset, "%s=%s", fk,
-                              field->type == cJSON_True ? "true" : "false");
-            first = 0;
-        } else if (field->type == cJSON_String) {
-            if (!first) offset += sprintf(line + offset, ",");
-            offset += sprintf(line + offset, "%s=\"%s\"", fk, field->valuestring);
-            first = 0;
-        }
-        field = field->next;
+    if (fields) {
+        g_string_append_printf(line, " %lld\n", point->timestamp);
+        g_string_append(batch, line->str);
     }
-
-    /* If all fields were skipped (e.g. all NaN), discard */
-    if (first) {
-        LOG_WARN("InfluxDB: point '%s' had only invalid field values\n", point->measurement);
-        free(line);
-        return NULL;
-    }
-
-    offset += sprintf(line + offset, " %lld", point->timestamp);
-    return line;
+    g_string_free(line, TRUE);
+    return fields > 0;
 }
 
-int InfluxDB_Write(InfluxDB_Config* config, InfluxDB_Point* point) {
-    if (!config || !config->enabled || !point) return 0;
-    if (!config->url || !config->org || !config->bucket || !config->token) {
-        LOG_WARN("InfluxDB: incomplete config\n");
+static size_t keep_body(char* data, size_t size, size_t n, void* user) {
+    GString* body = user;
+    if (body->len < 512)
+        g_string_append_len(body, data, MIN(size * n, 512 - body->len));
+    return size * n;
+}
+
+int InfluxDB_Post(const InfluxDB_Config* config, const char* body, char* err, size_t err_size) {
+    err[0] = '\0';
+    if (!config->url || !*config->url || !config->org || !*config->org ||
+        !config->bucket || !*config->bucket || !config->token || !*config->token) {
+        snprintf(err, err_size, "URL, organization, bucket and token are all required");
         return 0;
     }
-
-    char* line = point_to_line_protocol(point);
-    if (!line) return 0;
-
-    char write_url[512];
-    snprintf(write_url, sizeof(write_url),
-             "%s/api/v2/write?org=%s&bucket=%s&precision=ns",
-             config->url, config->org, config->bucket);
-
-    char auth_header[512];
-    snprintf(auth_header, sizeof(auth_header), "Authorization: Token %s", config->token);
 
     CURL* curl = curl_easy_init();
     if (!curl) {
-        LOG_WARN("InfluxDB: curl_easy_init failed\n");
-        free(line);
+        snprintf(err, err_size, "curl_easy_init failed");
         return 0;
     }
 
-    struct curl_slist* headers = NULL;
-    headers = curl_slist_append(headers, auth_header);
+    /* A trailing slash would make the path //api/v2/write, which InfluxDB
+     * answers with its web UI instead of writing. */
+    size_t url_len = strlen(config->url);
+    while (url_len > 0 && config->url[url_len - 1] == '/')
+        url_len--;
+    char* org    = curl_easy_escape(curl, config->org, 0);
+    char* bucket = curl_easy_escape(curl, config->bucket, 0);
+    char* write_url = g_strdup_printf("%.*s/api/v2/write?org=%s&bucket=%s&precision=ns",
+                                      (int)url_len, config->url, org, bucket);
+    curl_free(org);
+    curl_free(bucket);
+
+    char* auth_header = g_strdup_printf("Authorization: Token %s", config->token);
+    struct curl_slist* headers = curl_slist_append(NULL, auth_header);
     headers = curl_slist_append(headers, "Content-Type: text/plain; charset=utf-8");
 
+    GString* answer = g_string_new(NULL);
     curl_easy_setopt(curl, CURLOPT_URL, write_url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, line);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body ? body : "");
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, keep_body);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, answer);
 
     CURLcode res = curl_easy_perform(curl);
-
     int success = 0;
     if (res != CURLE_OK) {
-        LOG_WARN("InfluxDB: write failed: %s\n", curl_easy_strerror(res));
+        snprintf(err, err_size, "%s", curl_easy_strerror(res));
     } else {
         long http_code = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
         if (http_code == 204) {
             success = 1;
-            LOG("InfluxDB: write OK (%s)\n", point->measurement);
         } else {
-            LOG_WARN("InfluxDB: write returned HTTP %ld\n", http_code);
+            /* InfluxDB explains a refusal in {"code":..., "message":...} */
+            cJSON* json = cJSON_Parse(answer->str);
+            const char* message = cJSON_GetStringValue(cJSON_GetObjectItem(json, "message"));
+            if (message)
+                snprintf(err, err_size, "HTTP %ld: %s", http_code, message);
+            else if (http_code == 200)
+                snprintf(err, err_size, "HTTP 200: not an InfluxDB v2 write API at this URL");
+            else
+                snprintf(err, err_size, "HTTP %ld", http_code);
+            cJSON_Delete(json);
         }
     }
 
+    g_string_free(answer, TRUE);
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
-    free(line);
+    g_free(auth_header);
+    g_free(write_url);
     return success;
 }
 
 void InfluxDB_Point_Free(InfluxDB_Point* point) {
     if (!point) return;
-    if (point->measurement) free(point->measurement);
-    if (point->tags)        cJSON_Delete(point->tags);
-    if (point->fields)      cJSON_Delete(point->fields);
+    free(point->measurement);
+    cJSON_Delete(point->tags);
+    cJSON_Delete(point->fields);
     free(point);
+}
+
+void InfluxDB_Config_Copy(InfluxDB_Config* dst, const InfluxDB_Config* src) {
+    dst->url     = strdup(src->url    ? src->url    : "");
+    dst->org     = strdup(src->org    ? src->org    : "");
+    dst->bucket  = strdup(src->bucket ? src->bucket : "");
+    dst->token   = strdup(src->token  ? src->token  : "");
+    dst->enabled = src->enabled;
 }
 
 void InfluxDB_Config_Free(InfluxDB_Config* config) {
     if (!config) return;
-    if (config->url)    { free(config->url);    config->url    = NULL; }
-    if (config->org)    { free(config->org);    config->org    = NULL; }
-    if (config->bucket) { free(config->bucket); config->bucket = NULL; }
-    if (config->token)  { free(config->token);  config->token  = NULL; }
+    free(config->url);    config->url    = NULL;
+    free(config->org);    config->org    = NULL;
+    free(config->bucket); config->bucket = NULL;
+    free(config->token);  config->token  = NULL;
 }

@@ -23,9 +23,9 @@ using the line protocol. Supported data types:
 
 | Type | Description |
 |---|---|
-| CPU Usage | Device CPU load % |
+| CPU Usage | Share of CPU time in use since the last poll, all cores (%), and the 15-minute load average |
 | Memory Usage | RAM usage % |
-| Network | Network throughput (kbps) |
+| Network | Data sent on eth0 (kbit/s) |
 | CPU Temperature | SoC temperature |
 | Uptime | Device uptime in seconds |
 | SD Card Usage | Storage usage % |
@@ -36,8 +36,10 @@ using the line protocol. Supported data types:
 
 ## Compatibility
 
-- **AXIS OS:** 10.x through 13.
-- **Verified on AXIS OS 13** (13.0.0, aarch64).
+- **AXIS OS:** 11.11 through 13.
+- **Device-tested** on AXIS OS 11.11 (armv7hf), 12.11 and 13.0 (aarch64),
+  including an AXIS D6310 air quality sensor. Thermal and people-counter
+  readings are not device-tested (no such test hardware).
 - **Architectures:** `aarch64` and `armv7hf`.
 - **Requires:** an InfluxDB v2 instance.
 
@@ -66,6 +68,16 @@ Open the ACAP settings page, enter your InfluxDB connection details (URL,
 organization, bucket, API token), select the data types you want to collect, set
 the poll interval, and enable collection.
 
+**Test Connection** checks the values on the page, saved or not: it sends an
+empty write, which InfluxDB accepts only when the URL, organization, bucket
+and token are all right. A token with write access to the bucket is enough.
+
+Each poll sends all its readings in one write. The page shows the last write
+or the reason writes fail (for example `HTTP 401: unauthorized access`), and
+a failure is logged once, not on every poll. While writes fail, the app's
+**InfluxDB Write Error** event is active, so a device event rule can notify
+you; it clears when writes succeed again.
+
 <img width="670" height="893" alt="Settings screenshot" src="https://github.com/user-attachments/assets/43376481-3c61-43e2-9491-906c4141e08f" />
 
 ## Ports & security
@@ -81,8 +93,9 @@ endpoint. Use an InfluxDB token restricted to the target bucket.
 
 - **C backend:** collects data via VAPIX APIs and writes to InfluxDB using the
   v2 line protocol.
-- **FastCGI HTTP endpoints:** `settings` (GET/POST), `test` (connection test),
-  `status`, `debug`.
+- **FastCGI HTTP endpoints** (admin only): `settings` (GET/POST), `test`
+  (GET checks the saved settings, POST checks `{url, org, bucket, token}`),
+  `status` (write state, last write, last error, points written), `debug`.
 - **GLib main loop:** periodic collection via `g_timeout_add_seconds`.
 
 ## Build from source

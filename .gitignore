@@ -9,3 +9,6 @@ build/
 .clinerules
 .windsurfrules
 .cursor/
+
+# Packages collected by ci/build-packages.sh
+releases/

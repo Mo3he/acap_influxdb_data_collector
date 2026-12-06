@@ -7,6 +7,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+- `cpu_usage_pct` is now the CPU time in use since the last poll (0-100 %).
+  It was the 15-minute load average times 100, which can pass 100 on a busy
+  device; that value is now sent as `load_average_15m`.
+- Fix a crash risk: saving settings while a poll was running could free the
+  settings the poll was using.
+- Temperature on devices whose thermal zone the app cannot read (AXIS OS 13)
+  comes from the device's first temperature sensor.
+- Organization and bucket names with spaces or other special characters
+  work (they were not URL-encoded).
+- A server URL ending in `/` works (writes went to the InfluxDB web UI).
+- Test Connection checks the organization, bucket and token, not only that
+  the server answers, and tests the values on the page before saving.
+- The settings page shows the last write or why writes fail. The InfluxDB
+  Write Error event, declared but never fired, is now a state that is on
+  while writes fail.
+- One write per poll instead of one per reading, with a 5 s connect timeout.
+- The log is quiet: no line per write or per poll while disabled, and a
+  failing server is logged once (and again when it recovers).
+- Installs on AXIS OS 11.11 and later (was 12.10).
 - Update the bundled cJSON to 1.7.19 (hardening fixes from upstream).
 
 ## [1.1.2-Signed] - 2026-07-21 - InfluxDB Data Collector 1.1.2 (Signed)

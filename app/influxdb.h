@@ -1,6 +1,7 @@
 #ifndef INFLUXDB_H
 #define INFLUXDB_H
 
+#include <glib.h>
 #include "cJSON.h"
 
 typedef struct {
@@ -24,8 +25,16 @@ void InfluxDB_Point_Add_Field_Int(InfluxDB_Point* point, const char* key, int va
 void InfluxDB_Point_Add_Field_Float(InfluxDB_Point* point, const char* key, double value);
 void InfluxDB_Point_Add_Field_Bool(InfluxDB_Point* point, const char* key, int value);
 void InfluxDB_Point_Add_Field_String(InfluxDB_Point* point, const char* key, const char* value);
-int InfluxDB_Write(InfluxDB_Config* config, InfluxDB_Point* point);
+/* Appends the point as one line-protocol line; returns 0 when it has no valid field. */
+int InfluxDB_Point_Append(GString* batch, const InfluxDB_Point* point);
 void InfluxDB_Point_Free(InfluxDB_Point* point);
+
+/* POSTs a batch of lines to /api/v2/write. An empty body writes nothing but
+ * still checks the URL, organization, bucket and token. Returns 1 on success;
+ * otherwise 0 with the reason in err. */
+int InfluxDB_Post(const InfluxDB_Config* config, const char* body, char* err, size_t err_size);
+
+void InfluxDB_Config_Copy(InfluxDB_Config* dst, const InfluxDB_Config* src);
 void InfluxDB_Config_Free(InfluxDB_Config* config);
 
 #endif

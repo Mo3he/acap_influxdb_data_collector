@@ -5,6 +5,8 @@
 #include <glib.h>
 #include <glib-unix.h>
 #include <signal.h>
+#include <stdarg.h>
+#include <time.h>
 #include <sys/statvfs.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -24,10 +26,38 @@ static GMainLoop *main_loop = NULL;
 static guint collect_timer_id = 0;
 
 static gboolean collect_and_send(gpointer user_data);
+static void collector_problem(const char* fmt, ...) G_GNUC_PRINTF(1, 2);
 
 /*-----------------------------------------------------
  * Data collectors — system
  *-----------------------------------------------------*/
+
+/* Share of CPU time, all cores, spent busy since the previous call; -1 on
+ * the first call (no interval yet). */
+static double get_cpu_usage_percent(void) {
+    static unsigned long long prev_total = 0, prev_idle = 0;
+    unsigned long long v[8] = {0};
+    char line[512] = "";
+    FILE* f = fopen("/proc/stat", "r");
+    if (!f) return -1.0;
+    char* got = fgets(line, sizeof(line), f);
+    fclose(f);
+    if (!got) return -1.0;
+    int n = sscanf(line, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+                   &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
+    if (n < 4) return -1.0;
+
+    unsigned long long total = 0;
+    for (int i = 0; i < 8; i++)
+        total += v[i];
+    unsigned long long idle = v[3] + v[4]; /* idle + iowait */
+    unsigned long long d_total = total - prev_total, d_idle = idle - prev_idle;
+    int first = prev_total == 0;
+    prev_total = total;
+    prev_idle  = idle;
+    if (first || d_total == 0 || d_idle > d_total) return -1.0;
+    return 100.0 * (double)(d_total - d_idle) / (double)d_total;
+}
 
 static double get_memory_usage_percent(void) {
     FILE* f = fopen("/proc/meminfo", "r");
@@ -46,16 +76,27 @@ static double get_memory_usage_percent(void) {
     return (double)(mem_total - mem_available) / (double)mem_total * 100.0;
 }
 
+/* The SoC's thermal zone; where the app may not read it (AXIS OS 13), the
+ * device's first temperature sensor (temperaturecontrol.cgi). */
 static double get_temperature(void) {
     int fd = open("/sys/class/thermal/thermal_zone0/temp", O_RDONLY);
-    if (fd < 0) return -999.0;
-    char buf[32] = {0};
-    ssize_t n = read(fd, buf, sizeof(buf) - 1);
-    close(fd);
-    if (n <= 0) return -999.0;
-    int millideg = 0;
-    sscanf(buf, "%d", &millideg);
-    return (double)millideg / 1000.0;
+    if (fd >= 0) {
+        char buf[32] = {0};
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        int millideg = 0;
+        if (n > 0 && sscanf(buf, "%d", &millideg) == 1)
+            return (double)millideg / 1000.0;
+    }
+
+    char* body = ACAP_VAPIX_Get("temperaturecontrol.cgi");
+    if (!body) return -999.0;
+    double celsius = -999.0;
+    const char* found = strstr(body, "Sensor.S0.Celsius=");
+    if (found)
+        sscanf(found + strlen("Sensor.S0.Celsius="), "%lf", &celsius);
+    free(body);
+    return celsius;
 }
 
 static double get_storage_usage_percent(void) {
@@ -78,7 +119,7 @@ static double get_storage_usage_percent(void) {
  * Data collectors — VAPIX (write their own points, one per zone/channel)
  *-----------------------------------------------------*/
 
-static void collect_thermometry(InfluxDB_Config* config, const char* serial) {
+static void collect_thermometry(GString* batch, const char* serial) {
     const char* body = "{\"apiVersion\":\"1.0\",\"method\":\"getAreaStatus\"}";
     char* resp = ACAP_VAPIX_Post("thermometry.cgi", body);
     if (!resp) return;
@@ -125,8 +166,7 @@ static void collect_thermometry(InfluxDB_Config* config, const char* serial) {
             if (f_trig) InfluxDB_Point_Add_Field_Bool(pt,  "triggered",
                             cJSON_IsTrue(f_trig) ? 1 : 0);
 
-            if (!InfluxDB_Write(config, pt))
-                LOG_WARN("Failed to write thermal_zones point (zone=%s)\n", zone_tag);
+            InfluxDB_Point_Append(batch, pt);
             InfluxDB_Point_Free(pt);
             idx++;
         }
@@ -135,7 +175,7 @@ static void collect_thermometry(InfluxDB_Config* config, const char* serial) {
 }
 
 
-static void collect_spot_temperature(InfluxDB_Config* config, const char* serial) {
+static void collect_spot_temperature(GString* batch, const char* serial) {
     const char* body =
         "{\"apiVersion\":\"1.3\",\"method\":\"getSpotTemperature\","
         "\"params\":{\"coordinateSystem\":\"coord_neg1_1\",\"imagesource\":0}}";
@@ -154,8 +194,7 @@ static void collect_spot_temperature(InfluxDB_Config* config, const char* serial
         if (pt) {
             if (serial) InfluxDB_Point_Add_Tag(pt, "serial", serial);
             InfluxDB_Point_Add_Field_Float(pt, "temperature_c", f_temp->valuedouble);
-            if (!InfluxDB_Write(config, pt))
-                LOG_WARN("Failed to write thermal_spot point\n");
+            InfluxDB_Point_Append(batch, pt);
             InfluxDB_Point_Free(pt);
         }
     }
@@ -167,7 +206,7 @@ static void collect_spot_temperature(InfluxDB_Config* config, const char* serial
  * Data collector — P8815-2 3D people counter
  *-----------------------------------------------------*/
 
-static void collect_people_counter(InfluxDB_Config* config, const char* serial) {
+static void collect_people_counter(GString* batch, const char* serial) {
     char* resp = ACAP_VAPIX_Get_Path("/a3dpc/api/occupancy");
     if (!resp) return;
 
@@ -186,8 +225,7 @@ static void collect_people_counter(InfluxDB_Config* config, const char* serial) 
             if (f_occupancy) InfluxDB_Point_Add_Field_Float(pt, "occupancy",  f_occupancy->valuedouble);
             if (f_in)        InfluxDB_Point_Add_Field_Float(pt, "total_in",   f_in->valuedouble);
             if (f_out)       InfluxDB_Point_Add_Field_Float(pt, "total_out",  f_out->valuedouble);
-            if (!InfluxDB_Write(config, pt))
-                LOG_WARN("Failed to write people_counter point\n");
+            InfluxDB_Point_Append(batch, pt);
             InfluxDB_Point_Free(pt);
         }
     }
@@ -212,14 +250,14 @@ static const struct { const char* category; const char* field; } AQ_METRICS[] = 
     { NULL, NULL }
 };
 
-static void collect_air_quality(InfluxDB_Config* config, const char* serial) {
+static void collect_air_quality(GString* batch, const char* serial) {
     char* sensors_resp = ACAP_VAPIX_Get_Path("/config/rest/airqualitymonitor/v1beta/sensors");
     if (!sensors_resp) return;
 
     cJSON* sensors_root = cJSON_Parse(sensors_resp);
     free(sensors_resp);
     if (!sensors_root) {
-        LOG_WARN("AirQuality: failed to parse sensors response\n");
+        collector_problem("Air quality: sensor list unreadable");
         return;
     }
 
@@ -229,7 +267,7 @@ static void collect_air_quality(InfluxDB_Config* config, const char* serial) {
                    : cJSON_IsArray(sensors_root) ? sensors_root
                    : NULL;
     if (!sensors) {
-        LOG_WARN("AirQuality: no sensor array in response\n");
+        collector_problem("Air quality: no sensor list (is this an air quality sensor?)");
         cJSON_Delete(sensors_root);
         return;
     }
@@ -242,8 +280,6 @@ static void collect_air_quality(InfluxDB_Config* config, const char* serial) {
             continue;
 
         const char* sensor_id = id_item->valuestring;
-        LOG("AirQuality: found connected sensor id=%s\n", sensor_id);
-
         InfluxDB_Point* pt = InfluxDB_Point_Create("air_quality");
         if (!pt) continue;
 
@@ -269,14 +305,13 @@ static void collect_air_quality(InfluxDB_Config* config, const char* serial) {
 
             char* resp = ACAP_VAPIX_Post_Path(path, body);
             if (!resp) {
-                LOG_WARN("AirQuality: no response for %s\n", AQ_METRICS[i].category);
+                collector_problem("Air quality: no answer for %s", AQ_METRICS[i].category);
                 continue;
             }
 
             cJSON* json = cJSON_Parse(resp);
             if (!json) {
-                LOG_WARN("AirQuality: invalid JSON for %s: %.120s\n",
-                         AQ_METRICS[i].category, resp);
+                collector_problem("Air quality: invalid answer for %s", AQ_METRICS[i].category);
                 free(resp);
                 continue;
             }
@@ -301,15 +336,14 @@ static void collect_air_quality(InfluxDB_Config* config, const char* serial) {
             } else {
                 cJSON* err = cJSON_GetObjectItem(json, "error");
                 cJSON* msg = err ? cJSON_GetObjectItem(err, "message") : NULL;
-                LOG_WARN("AirQuality: %s error: %s\n", AQ_METRICS[i].category,
+                collector_problem("Air quality: %s: %s", AQ_METRICS[i].category,
                          msg && msg->valuestring ? msg->valuestring : "unknown");
             }
             cJSON_Delete(json);
         }
 
         if (has_fields) {
-            if (!InfluxDB_Write(config, pt))
-                LOG_WARN("Failed to write air_quality point (sensor=%s)\n", sensor_id);
+            InfluxDB_Point_Append(batch, pt);
         }
         InfluxDB_Point_Free(pt);
     }
@@ -319,130 +353,191 @@ static void collect_air_quality(InfluxDB_Config* config, const char* serial) {
 
 /*-----------------------------------------------------
  * Config
+ *
+ * Settings arrive on the HTTP thread; the poll runs in the main loop. Both
+ * go through cfg_lock, and the poll works on its own copy.
  *-----------------------------------------------------*/
 
+static GMutex cfg_lock;
+static cJSON* selected_types = NULL;
+
+static gboolean apply_poll_interval(gpointer data) {
+    int interval = GPOINTER_TO_INT(data);
+    if (interval < 10) interval = 10;
+    if (collect_timer_id)
+        g_source_remove(collect_timer_id);
+    collect_timer_id = g_timeout_add_seconds(interval, collect_and_send, NULL);
+    return G_SOURCE_REMOVE;
+}
+
 static void apply_influxdb_config(cJSON* influx) {
-    if (!influx) return;
-
-    InfluxDB_Config_Free(&influxdb_config);
-    memset(&influxdb_config, 0, sizeof(InfluxDB_Config));
-
     const char* url    = cJSON_GetStringValue(cJSON_GetObjectItem(influx, "url"));
     const char* org    = cJSON_GetStringValue(cJSON_GetObjectItem(influx, "org"));
     const char* bucket = cJSON_GetStringValue(cJSON_GetObjectItem(influx, "bucket"));
     const char* token  = cJSON_GetStringValue(cJSON_GetObjectItem(influx, "token"));
+    InfluxDB_Config next = {
+        .url = (char*)url, .org = (char*)org, .bucket = (char*)bucket, .token = (char*)token,
+        .enabled = cJSON_IsTrue(cJSON_GetObjectItem(influx, "enabled")),
+    };
 
-    influxdb_config.url     = strdup(url    ? url    : "");
-    influxdb_config.org     = strdup(org    ? org    : "");
-    influxdb_config.bucket  = strdup(bucket ? bucket : "");
-    influxdb_config.token   = strdup(token  ? token  : "");
-    influxdb_config.enabled = cJSON_IsTrue(cJSON_GetObjectItem(influx, "enabled")) ? 1 : 0;
+    g_mutex_lock(&cfg_lock);
+    InfluxDB_Config_Free(&influxdb_config);
+    InfluxDB_Config_Copy(&influxdb_config, &next);
+    g_mutex_unlock(&cfg_lock);
 
-    LOG("InfluxDB config: enabled=%d url=%s org=%s bucket=%s\n",
-        influxdb_config.enabled, influxdb_config.url,
-        influxdb_config.org, influxdb_config.bucket);
-}
-
-static void apply_poll_interval(cJSON* dc) {
-    if (!dc) return;
-    cJSON* item = cJSON_GetObjectItem(dc, "pollIntervalSeconds");
-    if (!item) return;
-    int interval = (int)item->valuedouble;
-    if (interval < 10) interval = 10;
-    if (collect_timer_id) {
-        g_source_remove(collect_timer_id);
-        collect_timer_id = 0;
-    }
-    collect_timer_id = g_timeout_add_seconds(interval, collect_and_send, NULL);
-    LOG("Poll interval updated: %ds\n", interval);
+    ACAP_STATUS_SetString("influxdb", "state", next.enabled ? "waiting" : "disabled");
+    ACAP_STATUS_SetString("influxdb", "lastError", "");
 }
 
 static void Settings_Updated_Callback(const char* service, cJSON* data) {
-    if (strcmp(service, "influxdb") == 0)
+    if (!data) return;
+    if (strcmp(service, "influxdb") == 0) {
         apply_influxdb_config(data);
-    else if (strcmp(service, "dataCollection") == 0)
-        apply_poll_interval(data);
+    } else if (strcmp(service, "dataCollection") == 0) {
+        cJSON* types = cJSON_GetObjectItem(data, "selectedDataTypes");
+        g_mutex_lock(&cfg_lock);
+        cJSON_Delete(selected_types);
+        selected_types = cJSON_IsObject(types) ? cJSON_Duplicate(types, 1) : NULL;
+        g_mutex_unlock(&cfg_lock);
+        cJSON* item = cJSON_GetObjectItem(data, "pollIntervalSeconds");
+        int interval = cJSON_IsNumber(item) ? (int)item->valuedouble : 30;
+        g_idle_add(apply_poll_interval, GINT_TO_POINTER(interval));
+    }
+}
+
+/*-----------------------------------------------------
+ * Write results: logged and fired as an event only when they change, so a
+ * server that stays down does not flood the log.
+ *-----------------------------------------------------*/
+
+static char last_error[256] = "";
+static double points_written = 0;
+
+static void report_write(int ok, int points, const char* err) {
+    char now[32];
+    time_t t = time(NULL);
+    strftime(now, sizeof(now), "%Y-%m-%dT%H:%M:%SZ", gmtime(&t));
+    if (ok) {
+        points_written += points;
+        ACAP_STATUS_SetString("influxdb", "state", "ok");
+        ACAP_STATUS_SetString("influxdb", "lastWrite", now);
+        ACAP_STATUS_SetString("influxdb", "lastError", "");
+        ACAP_STATUS_SetNumber("influxdb", "pointsWritten", points_written);
+        if (last_error[0]) {
+            LOG("InfluxDB: writing again\n");
+            ACAP_EVENTS_Fire_State("writeError", 0);
+            last_error[0] = '\0';
+        }
+        return;
+    }
+    ACAP_STATUS_SetString("influxdb", "state", "error");
+    ACAP_STATUS_SetString("influxdb", "lastError", err);
+    ACAP_STATUS_SetString("influxdb", "lastErrorTime", now);
+    if (strcmp(err, last_error) != 0) {
+        LOG_WARN("InfluxDB: write failed: %s\n", err);
+        if (!last_error[0])
+            ACAP_EVENTS_Fire_State("writeError", 1);
+        snprintf(last_error, sizeof(last_error), "%s", err);
+    }
+}
+
+/* A data source that cannot be read (e.g. a type selected on a device that
+ * lacks it): logged when the problem changes, always shown in the status. */
+static char last_problem[256] = "";
+static void collector_problem(const char* fmt, ...) {
+    char msg[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    ACAP_STATUS_SetString("collector", "lastProblem", msg);
+    if (strcmp(msg, last_problem) != 0) {
+        LOG_WARN("%s\n", msg);
+        snprintf(last_problem, sizeof(last_problem), "%s", msg);
+    }
 }
 
 /*-----------------------------------------------------
  * Periodic data collection
  *-----------------------------------------------------*/
 
+static int selected(cJSON* types, const char* name) {
+    return cJSON_IsTrue(cJSON_GetObjectItem(types, name));
+}
+
 static gboolean collect_and_send(gpointer user_data) {
+    InfluxDB_Config config;
+    g_mutex_lock(&cfg_lock);
     if (!influxdb_config.enabled) {
-        LOG("InfluxDB disabled, skipping write\n");
+        g_mutex_unlock(&cfg_lock);
         return G_SOURCE_CONTINUE;
     }
-
-    cJSON* settings = ACAP_Get_Config("settings");
-    cJSON* dc       = settings ? cJSON_GetObjectItem(settings, "dataCollection") : NULL;
-    cJSON* types    = dc ? cJSON_GetObjectItem(dc, "selectedDataTypes") : NULL;
-    if (!cJSON_IsObject(types)) types = NULL;
+    InfluxDB_Config_Copy(&config, &influxdb_config);
+    /* No selection saved yet: the basic system metrics */
+    cJSON* types = selected_types ? cJSON_Duplicate(selected_types, 1) : NULL;
+    g_mutex_unlock(&cfg_lock);
 
     const char* serial = ACAP_DEVICE_Prop("serial");
+    GString* batch = g_string_new(NULL);
+    int points = 0;
 
-    int any_system = !types
-        || cJSON_IsTrue(cJSON_GetObjectItem(types, "cpu"))
-        || cJSON_IsTrue(cJSON_GetObjectItem(types, "memory"))
-        || cJSON_IsTrue(cJSON_GetObjectItem(types, "network"))
-        || cJSON_IsTrue(cJSON_GetObjectItem(types, "temperature"))
-        || cJSON_IsTrue(cJSON_GetObjectItem(types, "uptime"))
-        || cJSON_IsTrue(cJSON_GetObjectItem(types, "storage"));
-
-    if (any_system) {
-        InfluxDB_Point* point = InfluxDB_Point_Create("device_metrics");
-        if (!point) return G_SOURCE_CONTINUE;
-
+    InfluxDB_Point* point = InfluxDB_Point_Create("device_metrics");
+    if (point) {
         if (serial) InfluxDB_Point_Add_Tag(point, "serial", serial);
-
-        if (!types || cJSON_IsTrue(cJSON_GetObjectItem(types, "cpu")))
-            InfluxDB_Point_Add_Field_Float(point, "cpu_usage_pct",
-                                           ACAP_DEVICE_CPU_Average() * 100.0);
-
-        if (!types || cJSON_IsTrue(cJSON_GetObjectItem(types, "memory"))) {
+        if (!types || selected(types, "cpu")) {
+            double cpu = get_cpu_usage_percent();
+            if (cpu >= 0.0)
+                InfluxDB_Point_Add_Field_Float(point, "cpu_usage_pct", cpu);
+            InfluxDB_Point_Add_Field_Float(point, "load_average_15m", ACAP_DEVICE_CPU_Average());
+        }
+        if (!types || selected(types, "memory")) {
             double mem = get_memory_usage_percent();
             if (mem >= 0.0)
                 InfluxDB_Point_Add_Field_Float(point, "memory_usage_pct", mem);
         }
-
-        if (!types || cJSON_IsTrue(cJSON_GetObjectItem(types, "network")))
-            InfluxDB_Point_Add_Field_Float(point, "network_kbps",
-                                           ACAP_DEVICE_Network_Average());
-
-        if (!types || cJSON_IsTrue(cJSON_GetObjectItem(types, "temperature"))) {
+        if (!types || selected(types, "network"))
+            InfluxDB_Point_Add_Field_Float(point, "network_kbps", ACAP_DEVICE_Network_Average());
+        if (!types || selected(types, "temperature")) {
             double temp = get_temperature();
             if (temp > -999.0)
                 InfluxDB_Point_Add_Field_Float(point, "temperature_c", temp);
         }
-
-        if (types && cJSON_IsTrue(cJSON_GetObjectItem(types, "uptime")))
+        if (selected(types, "uptime"))
             InfluxDB_Point_Add_Field_Float(point, "uptime_seconds", ACAP_DEVICE_Uptime());
-
-        if (types && cJSON_IsTrue(cJSON_GetObjectItem(types, "storage"))) {
+        if (selected(types, "storage")) {
             double storage = get_storage_usage_percent();
             if (storage >= 0.0)
                 InfluxDB_Point_Add_Field_Float(point, "storage_usage_pct", storage);
         }
-
-        if (!InfluxDB_Write(&influxdb_config, point))
-            LOG_WARN("Failed to write device_metrics\n");
-
+        if (point->fields->child)
+            points += InfluxDB_Point_Append(batch, point);
         InfluxDB_Point_Free(point);
     }
 
-    if (types && cJSON_IsTrue(cJSON_GetObjectItem(types, "thermometry")))
-        collect_thermometry(&influxdb_config, serial);
+    gsize before = batch->len;
+    if (selected(types, "thermometry"))
+        collect_thermometry(batch, serial);
+    if (selected(types, "spot_temperature"))
+        collect_spot_temperature(batch, serial);
+    if (selected(types, "air_quality"))
+        collect_air_quality(batch, serial);
+    if (selected(types, "people_counter"))
+        collect_people_counter(batch, serial);
+    for (gsize i = before; i < batch->len; i++)
+        points += batch->str[i] == '\n';
 
-    if (types && cJSON_IsTrue(cJSON_GetObjectItem(types, "spot_temperature")))
-        collect_spot_temperature(&influxdb_config, serial);
+    if (points > 0) {
+        char err[256];
+        int ok = InfluxDB_Post(&config, batch->str, err, sizeof(err));
+        report_write(ok, points, err);
+    }
 
-    if (types && cJSON_IsTrue(cJSON_GetObjectItem(types, "air_quality")))
-        collect_air_quality(&influxdb_config, serial);
-
-    if (types && cJSON_IsTrue(cJSON_GetObjectItem(types, "people_counter")))
-        collect_people_counter(&influxdb_config, serial);
+    g_string_free(batch, TRUE);
+    cJSON_Delete(types);
+    InfluxDB_Config_Free(&config);
     return G_SOURCE_CONTINUE;
 }
+
 
 /*-----------------------------------------------------
  * Debug endpoint — exposes raw D6310 API responses
@@ -509,59 +604,47 @@ static void HTTP_Debug_AirQuality(const ACAP_HTTP_Response response,
 
 /*-----------------------------------------------------
  * Test connection endpoint
+ *
+ * GET checks the saved settings; POST checks {url, org, bucket, token} as
+ * typed on the settings page, before they are saved. An empty write is
+ * accepted only when all four are right, and needs only write permission.
  *-----------------------------------------------------*/
 
 static void HTTP_Test_Connection(const ACAP_HTTP_Response response, const ACAP_HTTP_Request request) {
-    if (!influxdb_config.url || strlen(influxdb_config.url) == 0) {
-        ACAP_HTTP_Respond_Error(response, 400, "No URL configured — save settings first");
-        return;
-    }
-
-    char ping_url[512];
-    snprintf(ping_url, sizeof(ping_url), "%s/ping", influxdb_config.url);
-
-    CURL* curl = curl_easy_init();
-    if (!curl) {
-        ACAP_HTTP_Respond_Error(response, 500, "curl init failed");
-        return;
-    }
-
-    struct curl_slist* headers = NULL;
-    char auth_header[512] = "";
-    if (influxdb_config.token && strlen(influxdb_config.token) > 0) {
-        snprintf(auth_header, sizeof(auth_header), "Authorization: Token %s", influxdb_config.token);
-        headers = curl_slist_append(headers, auth_header);
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    }
-
-    curl_easy_setopt(curl, CURLOPT_URL, ping_url);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
-    curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
-
-    CURLcode res = curl_easy_perform(curl);
-
-    if (res != CURLE_OK) {
-        char msg[256];
-        snprintf(msg, sizeof(msg), "Connection error: %s", curl_easy_strerror(res));
-        if (headers) curl_slist_free_all(headers);
-        curl_easy_cleanup(curl);
-        ACAP_HTTP_Respond_Error(response, 502, msg);
-        return;
-    }
-
-    long http_code = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-    if (headers) curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
-
-    if (http_code == 204 || http_code == 200) {
-        ACAP_HTTP_Respond_Text(response, "OK");
+    InfluxDB_Config config;
+    const char* method = ACAP_HTTP_Get_Method(request);
+    cJSON* body = NULL;
+    if (method && strcmp(method, "POST") == 0) {
+        const char* text = ACAP_HTTP_Get_Body(request);
+        body = text ? cJSON_Parse(text) : NULL;
+        if (!cJSON_IsObject(body)) {
+            cJSON_Delete(body);
+            ACAP_HTTP_Respond_Error(response, 400, "Expected JSON with url, org, bucket and token");
+            return;
+        }
+        InfluxDB_Config typed = {
+            .url    = cJSON_GetStringValue(cJSON_GetObjectItem(body, "url")),
+            .org    = cJSON_GetStringValue(cJSON_GetObjectItem(body, "org")),
+            .bucket = cJSON_GetStringValue(cJSON_GetObjectItem(body, "bucket")),
+            .token  = cJSON_GetStringValue(cJSON_GetObjectItem(body, "token")),
+        };
+        InfluxDB_Config_Copy(&config, &typed);
+        cJSON_Delete(body);
     } else {
-        char msg[64];
-        snprintf(msg, sizeof(msg), "HTTP %ld", http_code);
-        ACAP_HTTP_Respond_Error(response, 502, msg);
+        g_mutex_lock(&cfg_lock);
+        InfluxDB_Config_Copy(&config, &influxdb_config);
+        g_mutex_unlock(&cfg_lock);
     }
+
+    char err[256];
+    int ok = InfluxDB_Post(&config, "", err, sizeof(err));
+    InfluxDB_Config_Free(&config);
+    if (ok)
+        ACAP_HTTP_Respond_Text(response, "OK");
+    else
+        ACAP_HTTP_Respond_Error(response, 502, err);
 }
+
 
 /*-----------------------------------------------------
  * Signal handler & main
@@ -577,33 +660,24 @@ static gboolean signal_handler(gpointer user_data) {
 int main(void) {
     openlog(APP_PACKAGE, LOG_PID | LOG_CONS, LOG_USER);
     LOG("------ Starting %s ------\n", APP_PACKAGE);
+    curl_global_init(CURL_GLOBAL_DEFAULT);
 
     memset(&influxdb_config, 0, sizeof(InfluxDB_Config));
+    ACAP_STATUS_SetString("influxdb", "state", "disabled");
+    get_cpu_usage_percent(); /* first sample, so the first poll has a value */
 
+    /* Calls Settings_Updated_Callback for every saved setting */
     cJSON* settings = ACAP_Init(APP_PACKAGE, Settings_Updated_Callback);
     if (!settings) {
         LOG_WARN("ACAP_Init failed\n");
         return EXIT_FAILURE;
     }
 
-    cJSON* influx = cJSON_GetObjectItem(settings, "influxdb");
-    if (influx && !influxdb_config.url)
-        apply_influxdb_config(influx);
-
     ACAP_STATUS_SetString("app", "status", "Running");
-
-    cJSON* dc = cJSON_GetObjectItem(settings, "dataCollection");
-    int poll_interval = 30;
-    if (dc) {
-        cJSON* item = cJSON_GetObjectItem(dc, "pollIntervalSeconds");
-        if (item) poll_interval = (int)item->valuedouble;
-    }
-    if (poll_interval < 10) poll_interval = 10;
-
     ACAP_HTTP_Node("test", HTTP_Test_Connection);
     ACAP_HTTP_Node("debug", HTTP_Debug_AirQuality);
     if (!collect_timer_id)
-        collect_timer_id = g_timeout_add_seconds(poll_interval, collect_and_send, NULL);
+        apply_poll_interval(GINT_TO_POINTER(30));
 
     main_loop = g_main_loop_new(NULL, FALSE);
     GSource* sig = g_unix_signal_source_new(SIGTERM);
@@ -612,12 +686,13 @@ int main(void) {
         g_source_attach(sig, NULL);
     }
 
-    LOG("Entering main loop (poll interval: %ds)\n", poll_interval);
     g_main_loop_run(main_loop);
 
     LOG("Cleaning up %s\n", APP_PACKAGE);
-    InfluxDB_Config_Free(&influxdb_config);
     ACAP_Cleanup();
+    InfluxDB_Config_Free(&influxdb_config);
+    cJSON_Delete(selected_types);
+    curl_global_cleanup();
     closelog();
     return EXIT_SUCCESS;
 }

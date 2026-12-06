@@ -208,3 +208,14 @@ input[type="number"]:focus {
 .toast.success { background: #1a7f4b; color: #fff; }
 .toast.error   { background: #c0392b; color: #fff; }
 .toast.info    { background: #1b2a3b; color: #fff; }
+
+.write-status {
+    margin: 12px 0 0;
+    font-size: 0.9em;
+    opacity: 0.85;
+}
+
+.write-status.error {
+    color: #d9534f;
+    opacity: 1;
+}

@@ -2,7 +2,7 @@
 	{
 		"id": "writeError",
 		"name": "InfluxDB Write Error",
-		"state": false,
+		"state": true,
 		"show": true,
 		"data": []
 	}

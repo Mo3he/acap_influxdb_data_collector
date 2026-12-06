@@ -4,7 +4,29 @@ document.addEventListener('DOMContentLoaded', () => {
     loadSettings();
     document.getElementById('saveBtn').addEventListener('click', saveSettings);
     document.getElementById('testBtn').addEventListener('click', testConnection);
+    loadStatus();
+    setInterval(loadStatus, 10000);
 });
+
+function loadStatus() {
+    fetch('status')
+        .then(r => r.json())
+        .then(s => {
+            const db = s.influxdb || {};
+            const el = document.getElementById('writeStatus');
+            const problem = (s.collector || {}).lastProblem;
+            let text = {
+                disabled: 'Collection is off.',
+                waiting: 'Waiting for the first write…',
+                ok: `Writing. Last write ${new Date(db.lastWrite).toLocaleString()}, ${db.pointsWritten} points since start.`,
+                error: `Write failed: ${db.lastError}`,
+            }[db.state] || '';
+            if (problem && db.state !== 'disabled') text += ` Data source problem: ${problem}`;
+            el.textContent = text;
+            el.className = 'write-status ' + (db.state || '');
+        })
+        .catch(() => {});
+}
 
 function loadSettings() {
     fetch('settings')
@@ -57,7 +79,7 @@ function saveSettings() {
         body: JSON.stringify(settings)
     })
     .then(r => {
-        if (r.ok) showToast('Settings saved', 'success');
+        if (r.ok) { showToast('Settings saved', 'success'); setTimeout(loadStatus, 1000); }
         else showToast('Failed to save settings', 'error');
     })
     .catch(() => showToast('Failed to save settings', 'error'));
@@ -65,7 +87,16 @@ function saveSettings() {
 
 function testConnection() {
     showToast('Testing connection…', 'info');
-    fetch('test')
+    fetch('test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            url:    document.getElementById('influxdbUrl').value.trim(),
+            org:    document.getElementById('influxdbOrg').value.trim(),
+            bucket: document.getElementById('influxdbBucket').value.trim(),
+            token:  document.getElementById('influxdbToken').value.trim()
+        })
+    })
         .then(r => r.ok
             ? showToast('Connected successfully', 'success')
             : r.text().then(t => showToast('Failed: ' + t, 'error')))
