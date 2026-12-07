@@ -1,4 +1,4 @@
-# InfluxDB ACAP for Axis Cameras
+# InfluxDB Data Collector for Axis Devices
 
 [![Release](https://img.shields.io/github/v/release/Mo3he/acap_influxdb_data_collector?style=flat)](https://github.com/Mo3he/acap_influxdb_data_collector/releases)
 [![License](https://img.shields.io/github/license/Mo3he/acap_influxdb_data_collector?style=flat)](LICENSE)
@@ -7,10 +7,11 @@
 [![Sponsor](https://img.shields.io/badge/Sponsor%20My%20Work-EA4AAA?style=flat&logo=github&logoColor=white)](https://github.com/sponsors/Mo3he)
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-FFDD00?style=flat&logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/mo3he)
 
-An AXIS Camera Application Platform (ACAP) that collects metrics from Axis
-devices and sends them to InfluxDB v2.
+An AXIS Camera Application Platform (ACAP) that collects sensor readings and
+device data from Axis devices and sends them to InfluxDB v2 for long-term
+history, queries and dashboards.
 
-**[Visit the Homepage](https://mo3he.github.io/acap_influxdb_data_collector/)**
+**[Visit the Homepage](https://axis.mohome.net/acap_influxdb_data_collector/)**
 
 > **Disclaimer:** Independent, community-developed ACAP package. Not an official
 > Axis product and not affiliated with, endorsed by, or supported by Axis
@@ -18,21 +19,25 @@ devices and sends them to InfluxDB v2.
 
 ## Overview
 
-The collector polls device metrics over VAPIX and writes them to InfluxDB v2
-using the line protocol. Supported data types:
+The collector reads sensor data through VAPIX and device APIs, and system
+metrics from the local device. It writes the selected readings to InfluxDB v2
+using the line protocol. Collect air-quality, people-count and thermal data
+on supported devices, with optional system metrics alongside them:
 
 | Type | Description |
 |---|---|
+| Air Quality | CO2, temperature, humidity, VOC, NOx, AQI, PM1.0/2.5/4.0/10.0 (AXIS D6310) |
+| People Counter | Occupancy, total in, total out (P8815-2 3D people counter) |
+| Thermometry | Per-zone average, minimum and maximum temperatures and trigger state (thermal cameras) |
+| Spot Temperature | Single spot temperature reading (thermal cameras) |
 | CPU Usage | Share of CPU time in use since the last poll, all cores (%), and the 15-minute load average |
 | Memory Usage | RAM usage % |
 | Network | Data sent on eth0 (kbit/s) |
-| CPU Temperature | SoC temperature |
+| CPU Temperature | SoC temperature, or the device's first temperature sensor when the SoC reading is unavailable |
 | Uptime | Device uptime in seconds |
 | SD Card Usage | Storage usage % |
-| Thermometry | Per-zone temperatures (thermal cameras) |
-| Spot Temperature | Single spot temperature reading (thermal cameras) |
-| Air Quality | CO2, temperature, humidity, VOC, NOx, AQI, PM1.0/2.5/4.0/10.0 (AXIS D6310) |
-| People Counter | Occupancy, total in, total out (P8815-2 3D people counter) |
+
+Available readings depend on the device model, sensors and supported APIs.
 
 ## Compatibility
 
@@ -91,8 +96,8 @@ endpoint. Use an InfluxDB token restricted to the target bucket.
 
 ## How it works
 
-- **C backend:** collects data via VAPIX APIs and writes to InfluxDB using the
-  v2 line protocol.
+- **C backend:** collects sensor data via VAPIX and device APIs, reads local
+  system metrics, and writes to InfluxDB using the v2 line protocol.
 - **FastCGI HTTP endpoints** (admin only): `settings` (GET/POST), `test`
   (GET checks the saved settings, POST checks `{url, org, bucket, token}`),
   `status` (write state, last write, last error, points written), `debug`.
