@@ -11,7 +11,7 @@ if [ -z "${RUNTIME:-}" ]; then
 	elif command -v podman >/dev/null 2>&1; then
 		RUNTIME=podman
 	else
-		echo "Error: neither docker nor podman found in PATH" >&2
+		echo 'Error: neither docker nor podman found in PATH' >&2
 		exit 1
 	fi
 fi
@@ -37,5 +37,5 @@ else
 	build_arch armv7hf
 fi
 
-echo "=== Done ==="
+echo '=== Done ==='
 ls -lh *.eap
