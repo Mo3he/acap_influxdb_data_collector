@@ -42,9 +42,8 @@ Available readings depend on the device model, sensors and supported APIs.
 ## Compatibility
 
 - **AXIS OS:** 11.11 through 13.
-- **Device-tested** on AXIS OS 11.11 (armv7hf), 12.11 and 13.0 (aarch64),
-  including an AXIS D6310 air quality sensor. Thermal and people-counter
-  readings are not device-tested (no such test hardware).
+- Tested on AXIS OS 11.11, 12.11 and 13. Thermal and people-counter readings
+  are not device-tested.
 - **Architectures:** `aarch64` and `armv7hf`.
 - **Requires:** an InfluxDB v2 instance.
 
