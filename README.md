@@ -97,7 +97,9 @@ endpoint. Use an InfluxDB token restricted to the target bucket.
 
 - **C backend:** collects sensor data via VAPIX and device APIs, reads local
   system metrics, and writes to InfluxDB using the v2 line protocol.
-- **FastCGI HTTP endpoints** (admin only): `settings` (GET/POST), `test`
+- **FastCGI HTTP endpoints** (admin only): `app` (GET, returns the
+  whole app object including the `settings`, so also the InfluxDB token),
+  `settings` (GET/POST), `test`
   (GET checks the saved settings, POST checks `{url, org, bucket, token}`),
   `status` (write state, last write, last error, points written), `debug`.
 - **GLib main loop:** periodic collection via `g_timeout_add_seconds`.
