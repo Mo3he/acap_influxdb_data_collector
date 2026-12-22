@@ -5,8 +5,9 @@ links to its full release notes on GitHub.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## Unreleased
+## 1.1.4 - 2026-12-22
 
+- Release 1.1.4.
 - **Security:** another website could make the camera try a connection to a
   server through the browser of somebody who was logged in to the camera. The
   connection test now accepts only JSON, as saving settings already did.
