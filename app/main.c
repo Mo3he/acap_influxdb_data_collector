@@ -620,6 +620,12 @@ static void HTTP_Test_Connection(const ACAP_HTTP_Response response, const ACAP_H
     const char* method = ACAP_HTTP_Get_Method(request);
     cJSON* body = NULL;
     if (method && strcmp(method, "POST") == 0) {
+        /* Forms on other websites can't send JSON. */
+        const char* type = ACAP_HTTP_Get_Content_Type(request);
+        if (!type || strcmp(type, "application/json") != 0) {
+            ACAP_HTTP_Respond_Error(response, 415, "Unsupported Media Type - Use application/json");
+            return;
+        }
         const char* text = ACAP_HTTP_Get_Body(request);
         body = text ? cJSON_Parse(text) : NULL;
         if (!cJSON_IsObject(body)) {
