@@ -66,6 +66,10 @@ install the appropriate `.eap` file via the device web interface at:
 http://<device-ip>/#settings/apps
 ```
 
+The settings page tells when there is a newer version. For that, the browser that
+shows the page (not the camera) asks GitHub for the newest release, at most once a day
+and when you press *Check for updates*.
+
 ## Configuration
 
 Open the ACAP settings page, enter your InfluxDB connection details (URL,

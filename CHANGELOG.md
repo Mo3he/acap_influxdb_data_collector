@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - New look for the app's page, like Event Engine and the camera's own pages: light
   and dark, a layout for phones, and the state of the writing always at the top.
   All settings and functions are the same.
+- The page tells when there is a newer version, with a link to it, and has a
+  *Check for updates* button. The browser asks GitHub at most once a day.
 
 ## 1.1.3 - 2026-12-06
 
