@@ -49,7 +49,7 @@ function loadSettings() {
             document.getElementById('influxdbUrl').value    = db.url    || '';
             document.getElementById('influxdbOrg').value    = db.org    || '';
             document.getElementById('influxdbBucket').value = db.bucket || '';
-            document.getElementById('influxdbToken').value  = db.token  || '';
+            showToken(db.tokenIsSet, db.url);
             document.getElementById('influxdbEnabled').checked = !!db.enabled;
 
             const dc = data.dataCollection || {};
@@ -64,7 +64,24 @@ function loadSettings() {
         .catch(() => showToast('Failed to load settings', 'error'));
 }
 
+let savedUrl = '', tokenSaved = false;
+
+// The camera never sends the token back, only whether one is saved.
+function showToken(isSet, url) {
+    const el = document.getElementById('influxdbToken');
+    savedUrl = url || '';
+    tokenSaved = !!isSet;
+    el.value = '';
+    el.placeholder = isSet ? 'Saved (leave blank to keep)' : 'your-api-token';
+}
+
+function tokenProblem() {
+    return tokenSaved && !document.getElementById('influxdbToken').value.trim() &&
+        document.getElementById('influxdbUrl').value.trim() !== savedUrl ? 'A new URL needs the API token again' : '';
+}
+
 function saveSettings() {
+    if (tokenProblem()) { showToast(tokenProblem(), 'error'); return; }
     const types = {};
     DATA_TYPES.forEach(t => {
         const el = document.querySelector(`input[name="${t}"]`);
@@ -92,13 +109,14 @@ function saveSettings() {
         body: JSON.stringify(settings)
     })
     .then(r => {
-        if (r.ok) { showToast('Settings saved', 'success'); setTimeout(loadStatus, 1000); }
+        if (r.ok) { showToast('Settings saved', 'success'); loadSettings(); setTimeout(loadStatus, 1000); }
         else showToast('Failed to save settings', 'error');
     })
     .catch(() => showToast('Failed to save settings', 'error'));
 }
 
 function testConnection() {
+    if (tokenProblem()) { showToast(tokenProblem(), 'error'); return; }
     showToast('Testing connection…', 'info');
     fetch('test', {
         method: 'POST',

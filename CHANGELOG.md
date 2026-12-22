@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   All settings and functions are the same.
 - The page tells when there is a newer version, with a link to it, and has a
   *Check for updates* button. The browser asks GitHub at most once a day.
+- **Security:** the saved API token is no longer sent back to the page or to anyone
+  who reads `settings` or `app`. The page shows whether one is saved; a blank field
+  keeps it, and a new URL needs the token again.
 
 ## 1.1.3 - 2026-12-06
 

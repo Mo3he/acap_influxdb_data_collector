@@ -7,6 +7,7 @@ let sampleSettings = {
     org: "example-organisation",
     bucket: "camera-sample",
     token: "",
+    tokenIsSet: true,
     enabled: true,
   },
   dataCollection: {
@@ -47,7 +48,7 @@ window.fetch = async (input, init = {}) => {
     const submitted = JSON.parse(init.body || "{}");
     sampleSettings = {
       ...submitted,
-      influxdb: { ...submitted.influxdb, token: "" },
+      influxdb: { ...submitted.influxdb, token: "", tokenIsSet: true },
       measurement: { name: "device_metrics" },
     };
     return response({ ok: true });

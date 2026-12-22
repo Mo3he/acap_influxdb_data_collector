@@ -177,6 +177,36 @@ cJSON* ACAP_Init(const char* package, ACAP_Config_Update callback) {
     return settings;
 }
 
+/* The API token never leaves the camera; tokenIsSet says whether one is saved. */
+static void respond_without_token(const ACAP_HTTP_Response response, const cJSON* object, const char* path) {
+    cJSON* copy = cJSON_Duplicate(object, 1);
+    cJSON* settings = path ? cJSON_GetObjectItem(copy, path) : copy;
+    cJSON* influx = cJSON_GetObjectItem(settings, "influxdb");
+    if (influx) {
+        const char* token = cJSON_GetStringValue(cJSON_GetObjectItem(influx, "token"));
+        cJSON_AddBoolToObject(influx, "tokenIsSet", token && *token);
+        cJSON_ReplaceItemInObject(influx, "token", cJSON_CreateString(""));
+    }
+    ACAP_HTTP_Respond_JSON(response, copy);
+    cJSON_Delete(copy);
+}
+
+/* An empty or missing token in the new settings keeps the saved one, but only
+ * for the same server: a new URL needs the token again. */
+static void keep_token(const cJSON* settings, cJSON* changed) {
+    cJSON* saved = cJSON_GetObjectItem(settings, "influxdb");
+    cJSON_DeleteItemFromObject(changed, "tokenIsSet");
+    const char* token = cJSON_GetStringValue(cJSON_GetObjectItem(changed, "token"));
+    const char* old = cJSON_GetStringValue(cJSON_GetObjectItem(saved, "token"));
+    const char* url = cJSON_GetStringValue(cJSON_GetObjectItem(changed, "url"));
+    const char* old_url = cJSON_GetStringValue(cJSON_GetObjectItem(saved, "url"));
+    if (!cJSON_IsObject(changed) || (token && *token) || !old)
+        return;
+    cJSON_DeleteItemFromObject(changed, "token");
+    int same = !url || (old_url && strcmp(url, old_url) == 0);
+    cJSON_AddStringToObject(changed, "token", same ? old : "");
+}
+
 static void
 ACAP_ENDPOINT_app(const ACAP_HTTP_Response response, const ACAP_HTTP_Request request) {
     const char* method = ACAP_HTTP_Get_Method(request);
@@ -184,7 +214,7 @@ ACAP_ENDPOINT_app(const ACAP_HTTP_Response response, const ACAP_HTTP_Request req
         ACAP_HTTP_Respond_Error(response, 405, "Method Not Allowed - Use GET");
         return;
     }
-    ACAP_HTTP_Respond_JSON(response, app);
+    respond_without_token(response, app, "settings");
 }
 
 static void
@@ -196,7 +226,7 @@ ACAP_ENDPOINT_settings(const ACAP_HTTP_Response response, const ACAP_HTTP_Reques
     }
 
     if (strcmp(method, "GET") == 0) {
-        ACAP_HTTP_Respond_JSON(response, cJSON_GetObjectItem(app, "settings"));
+        respond_without_token(response, cJSON_GetObjectItem(app, "settings"), NULL);
         return;
     }
 
@@ -220,9 +250,8 @@ ACAP_ENDPOINT_settings(const ACAP_HTTP_Response response, const ACAP_HTTP_Reques
             return;
         }
 
-        LOG_TRACE("%s: %s\n", __func__, body);
-
         cJSON* settings = cJSON_GetObjectItem(app, "settings");
+        keep_token(settings, cJSON_GetObjectItem(params, "influxdb"));
         cJSON* param = params->child;
         while (param) {
             if (cJSON_GetObjectItem(settings, param->string)) {

@@ -613,6 +613,7 @@ static void HTTP_Debug_AirQuality(const ACAP_HTTP_Response response,
  * GET checks the saved settings; POST checks {url, org, bucket, token} as
  * typed on the settings page, before they are saved. An empty write is
  * accepted only when all four are right, and needs only write permission.
+ * An empty token means the saved one, which is only sent to the saved URL.
  *-----------------------------------------------------*/
 
 static void HTTP_Test_Connection(const ACAP_HTTP_Response response, const ACAP_HTTP_Request request) {
@@ -639,7 +640,11 @@ static void HTTP_Test_Connection(const ACAP_HTTP_Response response, const ACAP_H
             .bucket = cJSON_GetStringValue(cJSON_GetObjectItem(body, "bucket")),
             .token  = cJSON_GetStringValue(cJSON_GetObjectItem(body, "token")),
         };
+        g_mutex_lock(&cfg_lock);
+        if ((!typed.token || !*typed.token) && typed.url && influxdb_config.url && strcmp(typed.url, influxdb_config.url) == 0)
+            typed.token = influxdb_config.token;
         InfluxDB_Config_Copy(&config, &typed);
+        g_mutex_unlock(&cfg_lock);
         cJSON_Delete(body);
     } else {
         g_mutex_lock(&cfg_lock);

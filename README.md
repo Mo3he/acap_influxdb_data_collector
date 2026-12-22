@@ -68,7 +68,8 @@ http://<device-ip>/#settings/apps
 
 The settings page tells when there is a newer version. For that, the browser that
 shows the page (not the camera) asks GitHub for the newest release, at most once a day
-and when you press *Check for updates*.
+and when you press *Check for updates*. GitHub then sees your browser's IP address
+and the camera's address as you typed it (`Origin`, for example `http://192.168.1.50`).
 
 ## Configuration
 
@@ -94,15 +95,16 @@ The collector opens no inbound ports. It makes outbound connections only: to you
 InfluxDB v2 instance (the URL you configure) and VAPIX calls to the local device.
 The InfluxDB API token and other connection details are stored in plain text in
 the app's settings file on the camera (`localdata/settings.json`). Only camera
-administrators can read or change them, through the admin-only settings
-endpoint. Use an InfluxDB token restricted to the target bucket.
+administrators can change them, through the admin-only settings endpoint. The
+token is never sent back: the page shows whether one is saved, a blank field keeps
+it, and a new URL needs it again. Use an InfluxDB token restricted to the target bucket.
 
 ## How it works
 
 - **C backend:** collects sensor data via VAPIX and device APIs, reads local
   system metrics, and writes to InfluxDB using the v2 line protocol.
 - **FastCGI HTTP endpoints** (admin only): `app` (GET, returns the
-  whole app object including the `settings`, so also the InfluxDB token),
+  whole app object including the `settings`),
   `settings` (GET/POST), `test`
   (GET checks the saved settings, POST checks `{url, org, bucket, token}`),
   `status` (write state, last write, last error, points written), `debug`.
