@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   The camera's own API can still be misused this way, which Axis
   [can't change](https://www.axis.com/files/faq/Advisory_Cross-Site_Request_Forgery.pdf):
   don't open other websites while logged in as an administrator.
+- New look for the app's page, like Event Engine and the camera's own pages: light
+  and dark, a layout for phones, and the state of the writing always at the top.
+  All settings and functions are the same.
 
 ## 1.1.3 - 2026-12-06
 

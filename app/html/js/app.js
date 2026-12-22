@@ -8,6 +8,11 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(loadStatus, 10000);
 });
 
+function setState(cls, text) {
+    document.getElementById('app-state').className = 'state ' + cls;
+    document.getElementById('app-state-text').textContent = text;
+}
+
 function loadStatus() {
     fetch('status')
         .then(r => r.json())
@@ -23,9 +28,17 @@ function loadStatus() {
             }[db.state] || '';
             if (problem && db.state !== 'disabled') text += ` Data source problem: ${problem}`;
             el.textContent = text;
-            el.className = 'write-status ' + (db.state || '');
+            el.className = 'notice' + (db.state === 'error' || problem ? ' bad' : '');
+            el.hidden = !text;
+            const [cls, label] = {
+                disabled: ['', 'Off'],
+                waiting: ['connecting', 'Waiting'],
+                ok: ['connected', 'Writing'],
+                error: ['disconnected', 'Write failed'],
+            }[db.state] || ['connecting', 'Checking...'];
+            setState(cls, label);
         })
-        .catch(() => {});
+        .catch(() => setState('disconnected', 'No answer'));
 }
 
 function loadSettings() {
@@ -106,7 +119,7 @@ function testConnection() {
 function showToast(msg, type) {
     const el = document.getElementById('toast');
     el.textContent = msg;
-    el.className = 'toast ' + type + ' show';
+    el.className = 'msg ' + ({ success: 'ok', error: 'err' }[type] || '');
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.remove('show'), 4000);
+    el._t = setTimeout(() => { el.textContent = ''; }, 4000);
 }
