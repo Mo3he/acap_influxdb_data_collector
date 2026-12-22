@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Security:** another website could make the camera try a connection to a
   server through the browser of somebody who was logged in to the camera. The
   connection test now accepts only JSON, as saving settings already did.
+  The camera's own API can still be misused this way, which Axis
+  [can't change](https://www.axis.com/files/faq/Advisory_Cross-Site_Request_Forgery.pdf):
+  don't open other websites while logged in as an administrator.
 
 ## 1.1.3 - 2026-12-06
 
