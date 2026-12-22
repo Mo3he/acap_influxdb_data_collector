@@ -35,6 +35,13 @@ window.fetch = async (input, init = {}) => {
   const url = new URL(typeof input === "string" ? input : input.url, location.href);
   if (url.origin !== location.origin)
     return new Response("Offline preview blocks external requests.", { status: 403 });
+  if (url.pathname.endsWith("/status"))
+    return response({
+      influxdb: sampleSettings.influxdb.enabled
+        ? { state: "ok", lastWrite: new Date(Date.now() - 12000).toISOString(), pointsWritten: 2880 }
+        : { state: "disabled" },
+      collector: {},
+    });
   if (url.pathname.endsWith("/settings") && (!init.method || init.method === "GET")) return response(sampleSettings);
   if (url.pathname.endsWith("/settings") && init.method === "POST") {
     const submitted = JSON.parse(init.body || "{}");
