@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Security:** the saved API token is no longer sent back to the page or to anyone
   who reads `settings` or `app`. The page shows whether one is saved; a blank field
   keeps it, and a new URL needs the token again.
+- Asked to stop while it was still starting, as right after an update, the app
+  could miss that and stop only after up to 90 seconds. It now stops at once.
 
 ## 1.1.3 - 2026-12-06
 

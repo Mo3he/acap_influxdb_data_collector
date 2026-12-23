@@ -676,6 +676,17 @@ static gboolean signal_handler(gpointer user_data) {
 int main(void) {
     openlog(APP_PACKAGE, LOG_PID | LOG_CONS, LOG_USER);
     LOG("------ Starting %s ------\n", APP_PACKAGE);
+
+    /* First, before a library installs GLib's signal handler: a stop that arrives
+     * while the app starts (AXIS OS restarts it right after an install) waits for
+     * the main loop. Added later, it was lost, and AXIS OS killed the app after 90 s. */
+    main_loop = g_main_loop_new(NULL, FALSE);
+    GSource* sig = g_unix_signal_source_new(SIGTERM);
+    if (sig) {
+        g_source_set_callback(sig, signal_handler, NULL, NULL);
+        g_source_attach(sig, NULL);
+    }
+
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
     memset(&influxdb_config, 0, sizeof(InfluxDB_Config));
@@ -694,13 +705,6 @@ int main(void) {
     ACAP_HTTP_Node("debug", HTTP_Debug_AirQuality);
     if (!collect_timer_id)
         apply_poll_interval(GINT_TO_POINTER(30));
-
-    main_loop = g_main_loop_new(NULL, FALSE);
-    GSource* sig = g_unix_signal_source_new(SIGTERM);
-    if (sig) {
-        g_source_set_callback(sig, signal_handler, NULL, NULL);
-        g_source_attach(sig, NULL);
-    }
 
     g_main_loop_run(main_loop);
 
